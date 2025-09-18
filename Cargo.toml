@@ -1,0 +1,10 @@
+[package]
+name = "video-player"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4.5.47", features = ["derive"] }
+ffmpeg-next = "8.0.0"
+rayon = "1.11.0"
+terminal_size = "0.4.3"
