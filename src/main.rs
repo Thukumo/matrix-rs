@@ -69,56 +69,50 @@ fn resize(
 }
 
 fn render_frame(
-    resized: &Video,
-    target_w: u16,
-    target_h: u16,
+    decoded: &Video,
+    target_w: Width,
+    target_h: Height,
     use_half: bool,
-    last_target_hw: &mut (u16, u16),
-) {
-    if *last_target_hw != (target_w, target_h) {
-        print!("\x1b[2J");
-        *last_target_hw = (target_w, target_h);
+    mut last_target_wh: (Width, Height),
+) -> Result<(Width, Height), ffmpeg::Error> {
+    let resized = resize(&decoded, target_w, target_h, Pixel::RGB24)?;
+    if last_target_wh != (target_w, target_h) {
+        print!("\x1b[2J"); // 画面をクリア
+        last_target_wh = (target_w, target_h);
     }
-    print!("\x1b[H");
-    
+    print!("\x1b[H"); // カーソルを(0, 0)に移動
+    let frame = resized
+        .data(0)
+        .par_chunks(resized.stride(0))
+        .map(|chunk| chunk[..target_w.0 as usize * 3].chunks_exact(3));
     if use_half {
         println!(
             "{}",
-            resized
-                .data(0)
-                .par_chunks(resized.stride(0))
+            frame
                 .chunks(2)
                 .filter(|chunks| chunks.len() == 2)
                 .map(|chunks| {
-                    let mut s = chunks[0][..target_w as usize * 3]
-                        .chunks_exact(3)
-                        .zip(chunks[1][..target_w as usize * 3].chunks_exact(3))
+                    let [upper, lower] = chunks.try_into().unwrap();
+                    let mut s = upper
+                        .zip(lower)
                         .map(|(upper, lower)| {
                             (upper.try_into().unwrap(), lower.try_into().unwrap())
                         })
                         .fold(
                             (
-                                "\x1b[38;2;255;255;255m\x1b[48;2;255;255;255m"
-                                    .to_string(),
+                                "\x1b[38;2;255;255;255m\x1b[48;2;255;255;255m".to_string(),
                                 [255u8; 3],
                                 [255u8; 3],
                             ),
-                            |(mut s, prev_upper, prev_lower), (upper, lower): ([u8; 3], [u8; 3])| {
+                            |(mut s, prev_upper, prev_lower),
+                             (upper, lower): ([u8; 3], [u8; 3])| {
                                 if upper != prev_upper {
-                                    write!(
-                                        s,
-                                        "\x1b[48;2;{};{};{}m",
-                                        upper[0], upper[1], upper[2]
-                                    )
-                                    .unwrap();
+                                    write!(s, "\x1b[48;2;{};{};{}m", upper[0], upper[1], upper[2])
+                                        .unwrap();
                                 }
                                 if lower != prev_lower {
-                                    write!(
-                                        s,
-                                        "\x1b[38;2;{};{};{}m",
-                                        lower[0], lower[1], lower[2]
-                                    )
-                                    .unwrap();
+                                    write!(s, "\x1b[38;2;{};{};{}m", lower[0], lower[1], lower[2])
+                                        .unwrap();
                                 }
                                 s.push('▄');
                                 (s, upper, lower)
@@ -134,23 +128,16 @@ fn render_frame(
     } else {
         println!(
             "{}",
-            resized
-                .data(0)
-                .par_chunks(resized.stride(0))
+            frame
                 .map(|chunk| {
-                    chunk[..target_w as usize * 3]
-                        .chunks_exact(3)
+                    chunk
                         .fold(
                             ("\x1b[38;2;255;255;255m".to_string(), [255u8; 3]),
                             |(mut s, prev), chunk| {
                                 let rgb: [u8; 3] = chunk.try_into().unwrap();
                                 if rgb != prev {
-                                    write!(
-                                        s,
-                                        "\x1b[38;2;{};{};{}m",
-                                        rgb[0], rgb[1], rgb[2]
-                                    )
-                                    .unwrap();
+                                    write!(s, "\x1b[38;2;{};{};{}m", rgb[0], rgb[1], rgb[2])
+                                        .unwrap();
                                 }
                                 s.push('█');
                                 (s, rgb)
@@ -162,15 +149,12 @@ fn render_frame(
                 .join("\n")
         );
     }
+    Ok(last_target_wh)
 }
 
-fn calculate_target_size(
-    decoded: &Video,
-    aspect_ratio: f64,
-    use_half: bool,
-) -> Option<(u16, u16)> {
+fn calculate_target_size(decoded: &Video, aspect_ratio: f64, use_half: bool) -> Option<(Width, Height)> {
     let (terminal_size_w, terminal_size_h) = terminal_size::terminal_size()?;
-    
+
     if terminal_size_w.0 == 0 || terminal_size_h.0 <= 1 {
         return None;
     }
@@ -203,11 +187,11 @@ fn calculate_target_size(
         )
     };
     let (target_w, target_h) = (target_w.round() as u16, target_h.round() as u16);
-    
+
     if target_w == 0 || target_h == 0 {
         None
     } else {
-        Some((target_w, target_h))
+        Some((Width(target_w), Height(target_h)))
     }
 }
 
@@ -224,6 +208,7 @@ struct Args {
     aspect: f64,
     #[arg(short, long, help = "LOWER HALF BLOCKを使用するか")]
     half: bool,
+    
 }
 
 fn main() -> Result<(), ffmpeg::Error> {
@@ -244,7 +229,7 @@ fn main() -> Result<(), ffmpeg::Error> {
         FpsClock::new(input.rate().numerator() as f64 / input.rate().denominator() as f64);
 
     let mut decoded = Video::empty();
-    let mut last_target_hw = (0u16, 0u16);
+    let mut last_target_wh = (Width(0u16), Height(0u16));
     for (stream, packet) in ictx.packets() {
         if stream.index() == video_stream_index {
             decoder.send_packet(&packet)?;
@@ -253,14 +238,13 @@ fn main() -> Result<(), ffmpeg::Error> {
                 if fps_clock.is_ahead() {
                     continue;
                 }
-                
-                let (target_w, target_h) = if let Some(size) = calculate_target_size(&decoded, args.aspect, args.half) {
-                    size
-                } else {
-                    continue;
-                };
 
-                let resized = resize(&decoded, Width(target_w), Height(target_h), Pixel::RGB24)?;
+                let (target_w, target_h) =
+                    if let Some(size) = calculate_target_size(&decoded, args.aspect, args.half) {
+                        size
+                    } else {
+                        continue;
+                    };
 
                 /*
                 if device_state.get_keys().contains(&device_query::Keycode::Right) {
@@ -271,14 +255,25 @@ fn main() -> Result<(), ffmpeg::Error> {
                     return Ok(());
                 }
                 */
-                render_frame(&resized, target_w, target_h, args.half, &mut last_target_hw);
+                last_target_wh =
+                    render_frame(&decoded, target_w, target_h, args.half, last_target_wh)?;
                 fps_clock.wait();
             }
         }
     }
     decoder.send_eof()?;
     while decoder.receive_frame(&mut decoded).is_ok() {
-        // 放置
+        fps_clock.tick();
+        if fps_clock.is_ahead() {
+            continue;
+        }
+        let (target_w, target_h) = if let Some(size) = calculate_target_size(&decoded, args.aspect, args.half) {
+            size
+        } else {
+            continue;
+        };
+        last_target_wh = render_frame(&decoded, target_w, target_h, args.half, last_target_wh)?;
+        fps_clock.wait();
     }
     Ok(())
 }
