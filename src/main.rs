@@ -1,12 +1,13 @@
 extern crate ffmpeg_next as ffmpeg;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use ffmpeg::{
     format::{Pixel, input},
     frame::Video,
     media::Type,
     software::scaling::flag::Flags,
 };
+use itertools::Itertools;
 use rayon::{
     iter::{IndexedParallelIterator, ParallelIterator},
     slice::ParallelSlice,
@@ -72,7 +73,7 @@ fn render_frame(
     decoded: &Video,
     target_w: Width,
     target_h: Height,
-    use_half: bool,
+    char_type: &Block,
     mut last_target_wh: (Width, Height),
 ) -> Result<(Width, Height), ffmpeg::Error> {
     let resized = resize(&decoded, target_w, target_h, Pixel::RGB24)?;
@@ -85,10 +86,29 @@ fn render_frame(
         .data(0)
         .par_chunks(resized.stride(0))
         .map(|chunk| chunk[..target_w.0 as usize * 3].chunks_exact(3));
-    if use_half {
-        println!(
-            "{}",
-            frame
+    println!(
+        "{}",
+        match char_type {
+            Block::Full => frame
+                .map(|chunk| {
+                    chunk
+                        .fold(
+                            ("\x1b[38;2;255;255;255m".to_string(), [255u8; 3]),
+                            |(mut s, prev), chunk| {
+                                let rgb: [u8; 3] = chunk.try_into().unwrap();
+                                if rgb != prev {
+                                    write!(s, "\x1b[38;2;{};{};{}m", rgb[0], rgb[1], rgb[2])
+                                        .unwrap();
+                                }
+                                s.push('█');
+                                (s, rgb)
+                            },
+                        )
+                        .0
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Block::Half => frame
                 .chunks(2)
                 .filter(|chunks| chunks.len() == 2)
                 .map(|chunks| {
@@ -122,37 +142,82 @@ fn render_frame(
                     s += "\x1b[m";
                     s
                 })
-                .collect::<Vec<String>>()
-                .join("\n")
-        );
-    } else {
-        println!(
-            "{}",
-            frame
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Block::Quadrant => frame
+                .chunks(2)
+                .filter(|chunk| chunk.len() == 2)
                 .map(|chunk| {
-                    chunk
+                    let [upper, lower] = chunk.try_into().unwrap();
+                    upper
+                        .zip(lower)
+                        .collect::<Vec<_>>()
+                        .chunks_exact(2)
+                        .map(|chunks| {
+                            let upper = [
+                                chunks[0].0.try_into().unwrap(),
+                                chunks[1].0.try_into().unwrap(),
+                            ];
+                            let lower = [
+                                chunks[0].1.try_into().unwrap(),
+                                chunks[1].1.try_into().unwrap(),
+                            ];
+                            [upper, lower]
+                        })
                         .fold(
-                            ("\x1b[38;2;255;255;255m".to_string(), [255u8; 3]),
-                            |(mut s, prev), chunk| {
-                                let rgb: [u8; 3] = chunk.try_into().unwrap();
-                                if rgb != prev {
-                                    write!(s, "\x1b[38;2;{};{};{}m", rgb[0], rgb[1], rgb[2])
-                                        .unwrap();
-                                }
-                                s.push('█');
-                                (s, rgb)
+                            (
+                                "\x1b[38;2;255;255;255m\x1b[48;2;255;255;255m".to_string(),
+                                [255u8; 3],
+                                [255u8; 3],
+                            ),
+                            |(mut s, prev_char, prev_back), pixels: [[[u8; 3]; 2]; 2]| {
+                                let three_min = (0..3)
+                                    .combinations(3)
+                                    .map(|comb| {
+                                        let sum = comb
+                                            .iter()
+                                            .map(|idx| pixels[idx / 2][idx % 2])
+                                            .fold((0.0, 0.0, 0.0), |sum, pix| {
+                                                (
+                                                    sum.0 + pix[0] as f64,
+                                                    sum.1 + pix[1] as f64,
+                                                    sum.2 + pix[2] as f64,
+                                                )
+                                            });
+                                        let avg = (sum.0 / 3.0, sum.1 / 3.0, sum.2 / 3.0);
+                                        let res = comb
+                                            .iter()
+                                            .map(|idx| pixels[idx / 2][idx % 2])
+                                            .fold((0.0, 0.0, 0.0), |sum, pix| {
+                                                (
+                                                    sum.0 + (pix[0] as f64 - avg.0).abs(),
+                                                    sum.1 + (pix[1] as f64 - sum.1).abs(),
+                                                    sum.2 + (pix[2] as f64 - sum.2).abs(),
+                                                )
+                                            });
+                                        (comb, res.0 + res.1 + res.2, avg)
+                                    })
+                                    .min_by(|a, b| {
+                                        a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)
+                                    });
+                                // let two_min = (0..3)
+                                (s, prev_char, prev_back)
                             },
                         )
                         .0
                 })
-                .collect::<Vec<String>>()
-                .join("\n")
-        );
-    }
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    );
     Ok(last_target_wh)
 }
 
-fn calculate_target_size(decoded: &Video, aspect_ratio: f64, use_half: bool) -> Option<(Width, Height)> {
+fn calculate_target_size(
+    decoded: &Video,
+    aspect_ratio: f64,
+    (w_draw_ratio, h_draw_ratio): (f64, f64),
+) -> Option<(Width, Height)> {
     let (terminal_size_w, terminal_size_h) = terminal_size::terminal_size()?;
 
     if terminal_size_w.0 == 0 || terminal_size_h.0 <= 1 {
@@ -170,7 +235,6 @@ fn calculate_target_size(decoded: &Video, aspect_ratio: f64, use_half: bool) -> 
         return None;
     }
 
-    let (w_draw_ratio, h_draw_ratio) = if use_half { (1.0, 2.0) } else { (1.0, 1.0) };
     let char_grid_aspect = video_w * aspect_ratio / video_h;
 
     let (target_w, target_h) = if char_grid_aspect > (available_chars_w / available_chars_h) {
@@ -206,9 +270,15 @@ struct Args {
         help = "ターミナルのフォントの縦横比(縦/横)"
     )]
     aspect: f64,
-    #[arg(short, long, help = "LOWER HALF BLOCKを使用するか")]
-    half: bool,
-    
+    #[arg(short, long, value_enum, default_value_t = Block::Quadrant, help = "描画に使用する文字の選択")]
+    char_type: Block,
+}
+
+#[derive(Clone, ValueEnum)]
+enum Block {
+    Full,
+    Half,
+    Quadrant,
 }
 
 fn main() -> Result<(), ffmpeg::Error> {
@@ -239,12 +309,19 @@ fn main() -> Result<(), ffmpeg::Error> {
                     continue;
                 }
 
-                let (target_w, target_h) =
-                    if let Some(size) = calculate_target_size(&decoded, args.aspect, args.half) {
-                        size
-                    } else {
-                        continue;
-                    };
+                let (target_w, target_h) = if let Some(size) = calculate_target_size(
+                    &decoded,
+                    args.aspect,
+                    match args.char_type {
+                        Block::Half => (1.0, 2.0),
+                        Block::Full => (1.0, 1.0),
+                        Block::Quadrant => (2.0, 2.0),
+                    },
+                ) {
+                    size
+                } else {
+                    continue;
+                };
 
                 /*
                 if device_state.get_keys().contains(&device_query::Keycode::Right) {
@@ -255,8 +332,13 @@ fn main() -> Result<(), ffmpeg::Error> {
                     return Ok(());
                 }
                 */
-                last_target_wh =
-                    render_frame(&decoded, target_w, target_h, args.half, last_target_wh)?;
+                last_target_wh = render_frame(
+                    &decoded,
+                    target_w,
+                    target_h,
+                    &args.char_type,
+                    last_target_wh,
+                )?;
                 fps_clock.wait();
             }
         }
@@ -267,12 +349,26 @@ fn main() -> Result<(), ffmpeg::Error> {
         if fps_clock.is_ahead() {
             continue;
         }
-        let (target_w, target_h) = if let Some(size) = calculate_target_size(&decoded, args.aspect, args.half) {
+        let (target_w, target_h) = if let Some(size) = calculate_target_size(
+            &decoded,
+            args.aspect,
+            match args.char_type {
+                Block::Half => (1.0, 2.0),
+                Block::Full => (1.0, 1.0),
+                Block::Quadrant => (2.0, 2.0),
+            },
+        ) {
             size
         } else {
             continue;
         };
-        last_target_wh = render_frame(&decoded, target_w, target_h, args.half, last_target_wh)?;
+        last_target_wh = render_frame(
+            &decoded,
+            target_w,
+            target_h,
+            &args.char_type,
+            last_target_wh,
+        )?;
         fps_clock.wait();
     }
     Ok(())
