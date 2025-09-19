@@ -206,11 +206,17 @@ fn render_frame(
                                 let (char_color, back_color) = (
                                     if char.len() == 0 { prev_char } else { 
                                         let arr = char.iter().map(|c| c.1).fold([0u16; 3], |state, c| [state[0] + c[0] as u16, state[1] + c[1] as u16, state[2] + c[2] as u16]);
-                                        [(arr[0]/char.len() as u16) as u8, (arr[1]/char.len() as u16) as u8, (arr[2]/char.len() as u16) as u8]
+                                        let avg = [(arr[0]/char.len() as u16) as u8, (arr[1]/char.len() as u16) as u8, (arr[2]/char.len() as u16) as u8];
+                                        *char.iter().min_by_key(|(_, c)| 
+                                        c.iter().zip(avg.iter()).map(|(c, avg)| (*c as i16 - *avg as i16) .abs() as u16).sum::<u16>()
+                                    ).unwrap().1
                                     },
                                     if back.len() == 0 { prev_back } else {
                                         let arr = back.iter().map(|c| c.1).fold([0u16; 3], |state, c| [state[0] + c[0] as u16, state[1] + c[1] as u16, state[2] + c[2] as u16]);
-                                        [(arr[0]/back.len() as u16) as u8, (arr[1]/back.len() as u16) as u8, (arr[2]/back.len() as u16) as u8]
+                                        let avg = [(arr[0]/back.len() as u16) as u8, (arr[1]/back.len() as u16) as u8, (arr[2]/back.len() as u16) as u8];
+                                        *back.iter().min_by_key(|(_, c)| 
+                                        c.iter().zip(avg.iter()).map(|(c, avg)| (*c as i16 - *avg as i16) .abs() as u16).sum::<u16>()
+                                    ).unwrap().1
                                     },
                                 );
                                 if char_color != prev_back {
