@@ -149,20 +149,17 @@ fn render_frame(
                 .filter(|chunk| chunk.len() == 2)
                 .map(|chunk| {
                     let [upper, lower] = chunk.try_into().unwrap();
-                    upper
+                    let mut s = upper
                         .zip(lower)
                         .collect::<Vec<_>>()
                         .chunks_exact(2)
                         .map(|chunks| {
-                            let upper = [
+                            [
                                 chunks[0].0.try_into().unwrap(),
-                                chunks[1].0.try_into().unwrap(),
-                            ];
-                            let lower = [
                                 chunks[0].1.try_into().unwrap(),
+                                chunks[1].0.try_into().unwrap(),
                                 chunks[1].1.try_into().unwrap(),
-                            ];
-                            [upper, lower]
+                            ]
                         })
                         .fold(
                             (
@@ -170,41 +167,89 @@ fn render_frame(
                                 [255u8; 3],
                                 [255u8; 3],
                             ),
-                            |(mut s, prev_char, prev_back), pixels: [[[u8; 3]; 2]; 2]| {
-                                let three_min = (0..3)
-                                    .combinations(3)
+                            |(mut s, prev_char, prev_back), pixels: [[u8; 3]; 4]| {
+                                let head_pair = pixels
+                                    .iter()
+                                    .enumerate()
+                                    .combinations(2)
                                     .map(|comb| {
-                                        let sum = comb
-                                            .iter()
-                                            .map(|idx| pixels[idx / 2][idx % 2])
-                                            .fold((0.0, 0.0, 0.0), |sum, pix| {
-                                                (
-                                                    sum.0 + pix[0] as f64,
-                                                    sum.1 + pix[1] as f64,
-                                                    sum.2 + pix[2] as f64,
-                                                )
-                                            });
-                                        let avg = (sum.0 / 3.0, sum.1 / 3.0, sum.2 / 3.0);
-                                        let res = comb
-                                            .iter()
-                                            .map(|idx| pixels[idx / 2][idx % 2])
-                                            .fold((0.0, 0.0, 0.0), |sum, pix| {
-                                                (
-                                                    sum.0 + (pix[0] as f64 - avg.0).abs(),
-                                                    sum.1 + (pix[1] as f64 - sum.1).abs(),
-                                                    sum.2 + (pix[2] as f64 - sum.2).abs(),
-                                                )
-                                            });
-                                        (comb, res.0 + res.1 + res.2, avg)
+                                        let [a, b] = comb.try_into().unwrap();
+                                        let res =
+                                            a.1.iter()
+                                                .zip_eq(b.1.iter())
+                                                .map(|(a, b)| *b as i16 - *a as i16);
+                                        ((a.0, b.0), res.collect::<Vec<_>>())
                                     })
-                                    .min_by(|a, b| {
-                                        a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)
+                                    .max_by_key(|res| {
+                                        res.1.iter().map(|n| n.abs() as u16).sum::<u16>()
+                                    })
+                                    .unwrap()
+                                    .0;
+                                let head_pair = (
+                                    (head_pair.0, pixels[head_pair.0]),
+                                    (head_pair.1, pixels[head_pair.1]),
+                                );
+                                let (char, back): (Vec<_>, Vec<_>) =
+                                    pixels.iter().enumerate().partition(|pix| {
+                                        pix.1
+                                            .iter()
+                                            .zip_eq(head_pair.0.1.iter())
+                                            .map(|(a, b)| (*b as i16 - *a as i16) as u16)
+                                            .sum::<u16>()
+                                            <= pix
+                                                .1
+                                                .iter()
+                                                .zip_eq(head_pair.1.1.iter())
+                                                .map(|(a, b)| (*b as i16 - *a as i16) as u16)
+                                                .sum::<u16>()
                                     });
-                                // let two_min = (0..3)
+                                let (char_color, back_color) = (
+                                    if char.len() == 0 { prev_char } else { 
+                                        let arr = char.iter().map(|c| c.1).fold([0u16; 3], |state, c| [state[0] + c[0] as u16, state[1] + c[1] as u16, state[2] + c[2] as u16]);
+                                        [(arr[0]/char.len() as u16) as u8, (arr[1]/char.len() as u16) as u8, (arr[2]/char.len() as u16) as u8]
+                                    },
+                                    if back.len() == 0 { prev_back } else {
+                                        let arr = back.iter().map(|c| c.1).fold([0u16; 3], |state, c| [state[0] + c[0] as u16, state[1] + c[1] as u16, state[2] + c[2] as u16]);
+                                        [(arr[0]/back.len() as u16) as u8, (arr[1]/back.len() as u16) as u8, (arr[2]/back.len() as u16) as u8]
+                                    },
+                                );
+                                if char_color != prev_back {
+                                    write!(s, "\x1b[48;2;{};{};{}m", back_color[0], back_color[1], back_color[2])
+                                        .unwrap();
+                                }
+                                if char_color != prev_char {
+                                    write!(s, "\x1b[38;2;{};{};{}m", char_color[0], char_color[1], char_color[2])
+                                        .unwrap();
+                                }
+
+                                let mut tmp = char.iter().map(|v| v.0);
+                                s.push(
+                                    match (0..=3).map(|n| tmp.contains(&n)).collect_array().unwrap()
+                                    {
+                                        [false, false, false, false] => ' ',
+                                        [false, false, false, true] => '▗',
+                                        [false, false, true, false] => '▖',
+                                        [false, false, true, true] => '▄',
+                                        [false, true, false, false] => '▝',
+                                        [false, true, false, true] => '▐',
+                                        [false, true, true, false] => '▞',
+                                        [false, true, true, true] => '▟',
+                                        [true, false, false, false] => '▘',
+                                        [true, false, false, true] => '▚',
+                                        [true, false, true, false] => '▌',
+                                        [true, false, true, true] => '▙',
+                                        [true, true, false, false] => '▀',
+                                        [true, true, false, true] => '▜',
+                                        [true, true, true, false] => '▛',
+                                        [true, true, true, true] => '█',
+                                    },
+                                );
                                 (s, prev_char, prev_back)
                             },
                         )
-                        .0
+                        .0;
+                    s += "\x1b[m";
+                    s
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
