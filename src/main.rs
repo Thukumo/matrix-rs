@@ -204,28 +204,80 @@ fn render_frame(
                                                 .sum::<u16>()
                                     });
                                 let (char_color, back_color) = (
-                                    if char.len() == 0 { prev_char } else { 
-                                        let arr = char.iter().map(|c| c.1).fold([0u16; 3], |state, c| [state[0] + c[0] as u16, state[1] + c[1] as u16, state[2] + c[2] as u16]);
-                                        let avg = [(arr[0]/char.len() as u16) as u8, (arr[1]/char.len() as u16) as u8, (arr[2]/char.len() as u16) as u8];
-                                        *char.iter().min_by_key(|(_, c)| 
-                                        c.iter().zip(avg.iter()).map(|(c, avg)| (*c as i16 - *avg as i16) .abs() as u16).sum::<u16>()
-                                    ).unwrap().1
+                                    if char.len() == 0 {
+                                        prev_char
+                                    } else {
+                                        let arr =
+                                            char.iter().map(|c| c.1).fold([0u16; 3], |state, c| {
+                                                [
+                                                    state[0] + c[0] as u16,
+                                                    state[1] + c[1] as u16,
+                                                    state[2] + c[2] as u16,
+                                                ]
+                                            });
+                                        let avg = [
+                                            (arr[0] / char.len() as u16) as u8,
+                                            (arr[1] / char.len() as u16) as u8,
+                                            (arr[2] / char.len() as u16) as u8,
+                                        ];
+                                        *char
+                                            .iter()
+                                            .min_by_key(|(_, c)| {
+                                                c.iter()
+                                                    .zip(avg.iter())
+                                                    .map(|(c, avg)| {
+                                                        (*c as i16 - *avg as i16).abs() as u16
+                                                    })
+                                                    .sum::<u16>()
+                                            })
+                                            .unwrap()
+                                            .1
                                     },
-                                    if back.len() == 0 { prev_back } else {
-                                        let arr = back.iter().map(|c| c.1).fold([0u16; 3], |state, c| [state[0] + c[0] as u16, state[1] + c[1] as u16, state[2] + c[2] as u16]);
-                                        let avg = [(arr[0]/back.len() as u16) as u8, (arr[1]/back.len() as u16) as u8, (arr[2]/back.len() as u16) as u8];
-                                        *back.iter().min_by_key(|(_, c)| 
-                                        c.iter().zip(avg.iter()).map(|(c, avg)| (*c as i16 - *avg as i16) .abs() as u16).sum::<u16>()
-                                    ).unwrap().1
+                                    if back.len() == 0 {
+                                        prev_back
+                                    } else {
+                                        let arr =
+                                            back.iter().map(|c| c.1).fold([0u16; 3], |state, c| {
+                                                [
+                                                    state[0] + c[0] as u16,
+                                                    state[1] + c[1] as u16,
+                                                    state[2] + c[2] as u16,
+                                                ]
+                                            });
+                                        let avg = [
+                                            (arr[0] / back.len() as u16) as u8,
+                                            (arr[1] / back.len() as u16) as u8,
+                                            (arr[2] / back.len() as u16) as u8,
+                                        ];
+                                        *back
+                                            .iter()
+                                            .min_by_key(|(_, c)| {
+                                                c.iter()
+                                                    .zip(avg.iter())
+                                                    .map(|(c, avg)| {
+                                                        (*c as i16 - *avg as i16).abs() as u16
+                                                    })
+                                                    .sum::<u16>()
+                                            })
+                                            .unwrap()
+                                            .1
                                     },
                                 );
                                 if char_color != prev_back {
-                                    write!(s, "\x1b[48;2;{};{};{}m", back_color[0], back_color[1], back_color[2])
-                                        .unwrap();
+                                    write!(
+                                        s,
+                                        "\x1b[48;2;{};{};{}m",
+                                        back_color[0], back_color[1], back_color[2]
+                                    )
+                                    .unwrap();
                                 }
                                 if char_color != prev_char {
-                                    write!(s, "\x1b[38;2;{};{};{}m", char_color[0], char_color[1], char_color[2])
-                                        .unwrap();
+                                    write!(
+                                        s,
+                                        "\x1b[38;2;{};{};{}m",
+                                        char_color[0], char_color[1], char_color[2]
+                                    )
+                                    .unwrap();
                                 }
 
                                 let mut tmp = char.iter().map(|v| v.0);
@@ -317,11 +369,11 @@ struct Args {
     #[arg(
         short,
         long,
-        default_value_t = 1.5,
+        default_value_t = 2.0,
         help = "ターミナルのフォントの縦横比(縦/横)"
     )]
     aspect: f64,
-    #[arg(short, long, value_enum, default_value_t = Block::Quadrant, help = "描画に使用する文字の選択")]
+    #[arg(short, long, value_enum, default_value_t = Block::Half, help = "描画に使用する文字の選択")]
     char_type: Block,
 }
 
